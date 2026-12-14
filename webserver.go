@@ -30,13 +30,10 @@ func errH(f ErrorHandler) http.HandlerFunc {
 	})
 }
 
-func startWs(config *Config, ctx context.Context) {
+func startWs(config *Config, ctx context.Context, networks []string) {
 	handler := http.NewServeMux()
 
-	handler.HandleFunc("/api/hosts/{host}", errH(func(w http.ResponseWriter, r *http.Request) error {
-		if r.Method != http.MethodDelete {
-			return fmt.Errorf("only DELETE is supported")
-		}
+	handler.HandleFunc("DELETE /api/hosts/{host}", errH(func(w http.ResponseWriter, r *http.Request) error {
 		host := r.PathValue("host")
 		mutex.Lock()
 		defer mutex.Unlock()
@@ -74,6 +71,18 @@ func startWs(config *Config, ctx context.Context) {
 				return err
 			}
 		}
+
+		return nil
+
+	}))
+
+	handler.HandleFunc("POST /api/scan/trigger", errH(func(w http.ResponseWriter, r *http.Request) error {
+		if discoveryRunning.Load() {
+			http.Error(w, "discovery already running", http.StatusConflict)
+			return nil
+		}
+		go runDiscovery(ctx, config, networks)
+		w.WriteHeader(http.StatusAccepted)
 
 		return nil
 

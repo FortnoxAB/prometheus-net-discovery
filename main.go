@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -63,7 +64,7 @@ func main() {
 	defer cancel()
 
 	go func() {
-		startWs(config, ctx)
+		startWs(config, ctx, networks)
 		ticker.Stop()
 		log.Println("Shutting down")
 	}()
@@ -79,11 +80,21 @@ func main() {
 	}
 }
 
+var discoveryRunning atomic.Bool
+
 func runDiscovery(parentCtx context.Context, config *Config, networks []string) {
+
+	if !discoveryRunning.CompareAndSwap(false, true) {
+		logrus.Warn("Discovery already running, skipping this run")
+		return
+	}
+	defer discoveryRunning.Store(false)
+
 	logrus.Info("Running discovery")
 
 	job := make(chan func(context.Context))
 	exporter := make(chan *Address)
+	collectorDone := make(chan struct{})
 	ctx, cancel := context.WithCancel(parentCtx)
 	defer cancel()
 
@@ -133,6 +144,7 @@ func runDiscovery(parentCtx context.Context, config *Config, networks []string) 
 	exporters := make(Exporters)
 
 	go func() {
+		defer close(collectorDone)
 		for {
 			select {
 			case address, ok := <-exporter:
@@ -147,6 +159,8 @@ func runDiscovery(parentCtx context.Context, config *Config, networks []string) 
 	}()
 
 	wg.Wait()
+	close(exporter)
+	<-collectorDone
 
 	saveConfigs(ctx, config, exporters)
 
@@ -223,8 +237,8 @@ func discoverNetwork(network string, queue chan func(context.Context), exporter 
 				}
 				port := data.port
 				logrus.Debugf("scanning port: %s:%s", ip, port)
-				var exporters []string
-				exporters, err = checkExporterExporter(ctx, ip, port)
+
+				exporters, err := checkExporterExporter(ctx, ip, port)
 				if err != nil {
 					if !errors.Is(err, context.DeadlineExceeded) && !IsTimeout(err) {
 						logrus.Debugf("error fetching from exporter_exporter: %s", err)
@@ -254,7 +268,11 @@ func discoverNetwork(network string, queue chan func(context.Context), exporter 
 							Exporter: filename,
 							Port:     port,
 						}
-						exporter <- &a
+						select {
+						case exporter <- &a:
+						case <-ctx.Done():
+							return
+						}
 					}
 				}
 			}
