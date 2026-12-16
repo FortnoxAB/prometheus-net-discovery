@@ -30,7 +30,7 @@ func errH(f ErrorHandler) http.HandlerFunc {
 	})
 }
 
-func startWs(config *Config, ctx context.Context, networks []string) {
+func startWs(config *Config, ctx context.Context, trigger chan<- struct{}) {
 	handler := http.NewServeMux()
 
 	handler.HandleFunc("DELETE /api/hosts/{host}", errH(func(w http.ResponseWriter, r *http.Request) error {
@@ -81,7 +81,7 @@ func startWs(config *Config, ctx context.Context, networks []string) {
 			http.Error(w, "discovery already running", http.StatusConflict)
 			return nil
 		}
-		go runDiscovery(ctx, config, networks)
+		trigger <- struct{}{}
 		w.WriteHeader(http.StatusAccepted)
 
 		return nil

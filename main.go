@@ -63,8 +63,9 @@ func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGQUIT, syscall.SIGTERM)
 	defer cancel()
 
+	trigger := make(chan struct{}, 1)
 	go func() {
-		startWs(config, ctx, networks)
+		startWs(config, ctx, trigger)
 		ticker.Stop()
 		log.Println("Shutting down")
 	}()
@@ -82,6 +83,9 @@ func main() {
 		select {
 		case <-ticker.C:
 			scheduled()
+		case <-trigger:
+			runDiscovery(ctx, config, networks)
+			ticker.Reset(interval)
 		case <-ctx.Done():
 			return
 		}
