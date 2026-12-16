@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -58,16 +57,7 @@ func startWs(config *Config, ctx context.Context, trigger chan<- struct{}) {
 				continue
 			}
 
-			file, err := os.Create(path)
-			if err != nil {
-				return err
-			}
-			defer file.Close()
-
-			encoder := json.NewEncoder(file)
-			encoder.SetIndent("", "\t")
-			err = encoder.Encode(newGroups)
-			if err != nil {
+			if err := writeJSON(path, newGroups); err != nil {
 				return err
 			}
 		}

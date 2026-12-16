@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"time"
 )
 
@@ -72,4 +74,31 @@ func checkExporterExporter(parentCtx context.Context, host, port string) ([]stri
 	}
 
 	return exporters, nil
+}
+
+// writeJSON writes v as indented JSON to path. It writes to a temp file in
+// the same directory and then renames it over path, so readers see either
+// the old file or the new file, never a partial one.
+func writeJSON(path string, v any) error {
+	// The temp name must not end in .json: file_sd and DELETE /api/hosts glob *.json.
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name()) // no-op after a successful rename
+
+	encoder := json.NewEncoder(tmp)
+	encoder.SetIndent("", "\t")
+	if err := encoder.Encode(v); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(0o644); err != nil { // CreateTemp uses 0600
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
 }

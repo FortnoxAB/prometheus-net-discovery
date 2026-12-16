@@ -355,13 +355,5 @@ func writeFileSDConfig(config *Config, exporterName string, addresses []Address)
 		}
 	}
 
-	file, err := os.Create(path)
-	if err != nil {
-		return err
-	}
-	defer file.Close()
-
-	encoder := json.NewEncoder(file)
-	encoder.SetIndent("", "\t")
-	return encoder.Encode(groups)
+	return writeJSON(path, groups)
 }
