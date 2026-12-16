@@ -77,7 +77,7 @@ func startWs(config *Config, ctx context.Context, networks []string) {
 	}))
 
 	handler.HandleFunc("POST /api/scan/trigger", errH(func(w http.ResponseWriter, r *http.Request) error {
-		if discoveryRunning.Load() {
+		if !discoveryRunning.CompareAndSwap(false, true) {
 			http.Error(w, "discovery already running", http.StatusConflict)
 			return nil
 		}

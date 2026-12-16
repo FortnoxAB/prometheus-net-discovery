@@ -69,11 +69,19 @@ func main() {
 		log.Println("Shutting down")
 	}()
 
-	runDiscovery(ctx, config, networks)
+	scheduled := func() {
+		if !discoveryRunning.CompareAndSwap(false, true) {
+			logrus.Warn("Discovery already running, skipping this run")
+			return
+		}
+		runDiscovery(ctx, config, networks)
+	}
+
+	scheduled()
 	for {
 		select {
 		case <-ticker.C:
-			runDiscovery(ctx, config, networks)
+			scheduled()
 		case <-ctx.Done():
 			return
 		}
@@ -82,12 +90,9 @@ func main() {
 
 var discoveryRunning atomic.Bool
 
+// runDiscovery expects the caller to hold discoveryRunning (set with
+// CompareAndSwap) and resets it when the scan is done.
 func runDiscovery(parentCtx context.Context, config *Config, networks []string) {
-
-	if !discoveryRunning.CompareAndSwap(false, true) {
-		logrus.Warn("Discovery already running, skipping this run")
-		return
-	}
 	defer discoveryRunning.Store(false)
 
 	logrus.Info("Running discovery")
