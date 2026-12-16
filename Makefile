@@ -18,7 +18,7 @@ push: docker
 	docker push $(IMAGE):$(VERSION)
 
 localrun:
-	go run . 
+	go run .
 
 test:
 	go test ./... -count=1 -cover

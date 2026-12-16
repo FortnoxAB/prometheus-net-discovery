@@ -6,7 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"net"
 	"os"
 	"os/signal"
@@ -14,12 +14,11 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
-	"github.com/fortnoxab/fnxlogrus"
 	"github.com/koding/multiconfig"
-	"github.com/sirupsen/logrus"
 	"golang.org/x/time/rate"
 )
 
@@ -46,44 +45,66 @@ func main() {
 	multiconfig.MustLoad(&config)
 	exporterConfig[0].port = config.ExporterExporterPort
 
-	fnxlogrus.Init(config.Log, logrus.StandardLogger())
+	if err := initLogging(config.Log); err != nil {
+		slog.Error("invalid log config", "err", err)
+		os.Exit(1)
+	}
 
 	networks := strings.Split(config.Networks, ",")
 
 	interval, err := time.ParseDuration(config.Interval)
 	if err != nil {
-		logrus.Errorf("invalid duration %s: %s", config.Interval, err.Error())
+		slog.Error("invalid interval", "interval", config.Interval, "err", err)
 		return
 	}
 
-	logrus.Infof("Running with interval %s", interval)
+	slog.Info("Running with interval", "interval", interval)
 
 	ticker := time.NewTicker(interval)
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGQUIT, syscall.SIGTERM)
 	defer cancel()
 
+	trigger := make(chan struct{}, 1)
 	go func() {
-		startWs(config, ctx)
+		startWs(config, ctx, trigger)
 		ticker.Stop()
-		log.Println("Shutting down")
+		slog.Info("Shutting down")
 	}()
 
-	runDiscovery(ctx, config, networks)
+	scheduled := func() {
+		if !discoveryRunning.CompareAndSwap(false, true) {
+			slog.Warn("Discovery already running, skipping this run")
+			return
+		}
+		runDiscovery(ctx, config, networks)
+	}
+
+	scheduled()
 	for {
 		select {
 		case <-ticker.C:
+			scheduled()
+		case <-trigger:
 			runDiscovery(ctx, config, networks)
+			ticker.Reset(interval)
 		case <-ctx.Done():
 			return
 		}
 	}
 }
 
+var discoveryRunning atomic.Bool
+
+// runDiscovery expects the caller to hold discoveryRunning (set with
+// CompareAndSwap) and resets it when the scan is done.
 func runDiscovery(parentCtx context.Context, config *Config, networks []string) {
-	logrus.Info("Running discovery")
+	defer discoveryRunning.Store(false)
+
+	slog.Info("Running discovery")
 
 	job := make(chan func(context.Context))
 	exporter := make(chan *Address)
+	collectorDone := make(chan struct{})
 	ctx, cancel := context.WithCancel(parentCtx)
 	defer cancel()
 
@@ -101,7 +122,7 @@ func runDiscovery(parentCtx context.Context, config *Config, networks []string) 
 				select {
 				case fn, ok := <-job:
 					if !ok {
-						logrus.Debugf("worker %d finished", i)
+						slog.Debug("worker finished", "worker", i)
 						return
 					}
 					// Wait for rate limiter before processing
@@ -133,6 +154,7 @@ func runDiscovery(parentCtx context.Context, config *Config, networks []string) 
 	exporters := make(Exporters)
 
 	go func() {
+		defer close(collectorDone)
 		for {
 			select {
 			case address, ok := <-exporter:
@@ -147,10 +169,12 @@ func runDiscovery(parentCtx context.Context, config *Config, networks []string) 
 	}()
 
 	wg.Wait()
+	close(exporter)
+	<-collectorDone
 
 	saveConfigs(ctx, config, exporters)
 
-	logrus.Info("discovery done")
+	slog.Info("discovery done")
 }
 
 func saveConfigs(ctx context.Context, config *Config, exporters Exporters) {
@@ -162,7 +186,7 @@ func saveConfigs(ctx context.Context, config *Config, exporters Exporters) {
 		}
 		err := writeFileSDConfig(config, name, addresses)
 		if err != nil {
-			logrus.Error(err)
+			slog.Error("failed to write file_sd config", "exporter", name, "err", err)
 			continue
 		}
 	}
@@ -201,7 +225,8 @@ func isNetworkOrBroadcast(ip net.IP, ipnet *net.IPNet) bool {
 func discoverNetwork(network string, queue chan func(context.Context), exporter chan *Address, config *Config) {
 	networkip, ipnet, err := net.ParseCIDR(network)
 	if err != nil {
-		log.Fatal("network CIDR could not be parsed:", err)
+		slog.Error("network CIDR could not be parsed", "network", network, "err", err)
+		os.Exit(1)
 	}
 
 	skippedCount := 0
@@ -222,26 +247,26 @@ func discoverNetwork(network string, queue chan func(context.Context), exporter 
 					return
 				}
 				port := data.port
-				logrus.Debugf("scanning port: %s:%s", ip, port)
-				var exporters []string
-				exporters, err = checkExporterExporter(ctx, ip, port)
+				slog.Debug("scanning port", "ip", ip, "port", port)
+
+				exporters, err := checkExporterExporter(ctx, ip, port)
 				if err != nil {
 					if !errors.Is(err, context.DeadlineExceeded) && !IsTimeout(err) {
-						logrus.Debugf("error fetching from exporter_exporter: %s", err)
+						slog.Debug("error fetching from exporter_exporter", "ip", ip, "port", port, "err", err)
 					}
-					logrus.Debugf("%s:%s was not open", ip, port)
+					slog.Debug("port was not open", "ip", ip, "port", port)
 					continue
 				}
 
-				logrus.Info(net.JoinHostPort(ip, port), " is alive")
+				slog.Info("target is alive", "target", net.JoinHostPort(ip, port))
 				addr, _ := net.DefaultResolver.LookupAddr(ctx, ip) // #nosec
 				hostname := strings.TrimRight(getFirst(addr), ".")
 				if hostname == "" {
-					logrus.Debugf("skipping %s: missing reverse record", ip)
+					slog.Debug("skipping target: missing reverse record", "ip", ip)
 					continue
 				}
 				if isVip(hostname) && !strings.HasPrefix(hostname, "k8s-") {
-					logrus.Info("skipping vip ", hostname, ip)
+					slog.Info("skipping vip", "host", hostname, "ip", ip)
 					continue
 				}
 
@@ -254,14 +279,18 @@ func discoverNetwork(network string, queue chan func(context.Context), exporter 
 							Exporter: filename,
 							Port:     port,
 						}
-						exporter <- &a
+						select {
+						case exporter <- &a:
+						case <-ctx.Done():
+							return
+						}
 					}
 				}
 			}
 		}
 	}
 	if skippedCount > 0 {
-		logrus.Debugf("Skipped %d network/broadcast addresses in %s", skippedCount, network)
+		slog.Debug("skipped network/broadcast addresses", "count", skippedCount, "network", network)
 	}
 }
 
@@ -323,18 +352,10 @@ func writeFileSDConfig(config *Config, exporterName string, addresses []Address)
 			}
 		}
 		if !exists {
-			logrus.Errorf("%s (%s) was removed, keeping it anyway. To remove it delete it from %s manually", prev.Targets[0], prev.Labels["host"], path)
+			slog.Error("target was removed, keeping it anyway; to remove it, delete it from the file manually", "target", prev.Targets[0], "host", prev.Labels["host"], "file", path)
 			groups = append(groups, prev)
 		}
 	}
 
-	file, err := os.Create(path)
-	if err != nil {
-		return err
-	}
-	defer file.Close()
-
-	encoder := json.NewEncoder(file)
-	encoder.SetIndent("", "\t")
-	return encoder.Encode(groups)
+	return writeJSON(path, groups)
 }

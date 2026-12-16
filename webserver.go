@@ -2,10 +2,10 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus/promhttp"
-	"github.com/sirupsen/logrus"
 )
 
 type ErrorHandler func(w http.ResponseWriter, r *http.Request) error
@@ -22,7 +21,7 @@ func errH(f ErrorHandler) http.HandlerFunc {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		err := f(w, r)
 		if err != nil {
-			logrus.Error(err)
+			slog.Error("request failed", "method", r.Method, "path", r.URL.Path, "err", err)
 			w.WriteHeader(http.StatusBadRequest)
 			fmt.Fprintf(w, "error: %s", err)
 			return
@@ -30,13 +29,10 @@ func errH(f ErrorHandler) http.HandlerFunc {
 	})
 }
 
-func startWs(config *Config, ctx context.Context) {
+func startWs(config *Config, ctx context.Context, trigger chan<- struct{}) {
 	handler := http.NewServeMux()
 
-	handler.HandleFunc("/api/hosts/{host}", errH(func(w http.ResponseWriter, r *http.Request) error {
-		if r.Method != http.MethodDelete {
-			return fmt.Errorf("only DELETE is supported")
-		}
+	handler.HandleFunc("DELETE /api/hosts/{host}", errH(func(w http.ResponseWriter, r *http.Request) error {
 		host := r.PathValue("host")
 		mutex.Lock()
 		defer mutex.Unlock()
@@ -61,19 +57,22 @@ func startWs(config *Config, ctx context.Context) {
 				continue
 			}
 
-			file, err := os.Create(path)
-			if err != nil {
-				return err
-			}
-			defer file.Close()
-
-			encoder := json.NewEncoder(file)
-			encoder.SetIndent("", "\t")
-			err = encoder.Encode(newGroups)
-			if err != nil {
+			if err := writeJSON(path, newGroups); err != nil {
 				return err
 			}
 		}
+
+		return nil
+
+	}))
+
+	handler.HandleFunc("POST /api/scan/trigger", errH(func(w http.ResponseWriter, r *http.Request) error {
+		if !discoveryRunning.CompareAndSwap(false, true) {
+			http.Error(w, "discovery already running", http.StatusConflict)
+			return nil
+		}
+		trigger <- struct{}{}
+		w.WriteHeader(http.StatusAccepted)
 
 		return nil
 
@@ -90,22 +89,23 @@ func startWs(config *Config, ctx context.Context) {
 
 	go func() {
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			logrus.Fatalf("error starting webserver %s", err)
+			slog.Error("error starting webserver", "err", err)
+			os.Exit(1)
 		}
 	}()
 
-	logrus.Debug("webserver started")
+	slog.Debug("webserver started")
 
 	<-ctx.Done()
 
 	if os.Getenv("KUBERNETES_SERVICE_HOST") != "" && os.Getenv("KUBERNETES_SERVICE_PORT") != "" {
-		logrus.Debug("sleeping 5 sec before shutdown") // to give k8s ingresses time to sync
+		slog.Debug("sleeping 5 sec before shutdown") // to give k8s ingresses time to sync
 		time.Sleep(5 * time.Second)
 	}
 	ctxShutDown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
 	if err := srv.Shutdown(ctxShutDown); !errors.Is(err, http.ErrServerClosed) && err != nil {
-		logrus.Error(err)
+		slog.Error("webserver shutdown failed", "err", err)
 	}
 }

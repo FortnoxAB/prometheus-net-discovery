@@ -43,6 +43,8 @@ prometheus-net-discovery -networks "10.0.0.0/16" -filesdpath /tmp/ -workers 32 -
 
 ### usage
 
+Log levels: debug, info, warn, error. Log formats: text, json.
+
 ```
 $ prometheus-net-discovery --help
 Usage of prometheus-net-discovery:
@@ -54,10 +56,8 @@ Usage of prometheus-net-discovery:
     	Change value of Interval. (default 60m)
   -log-format
     	Change value of Log-Format. (default text)
-  -log-formatter
-    	Change value of Log-Formatter. (default <nil>)
   -log-level
-    	Change value of Log-Level.
+    	Change value of Log-Level. (default info)
   -networks
     	Change value of Networks.
   -port
@@ -74,7 +74,6 @@ Generated environment variables:
    CONFIG_FILESDPATH
    CONFIG_INTERVAL
    CONFIG_LOG_FORMAT
-   CONFIG_LOG_FORMATTER
    CONFIG_LOG_LEVEL
    CONFIG_NETWORKS
    CONFIG_PORT
