@@ -39,3 +39,26 @@ func TestWriteJSONFileMode(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, os.FileMode(0o644), info.Mode().Perm(), "Prometheus must be able to read it")
 }
+
+func TestInitLogging(t *testing.T) {
+	tests := []struct {
+		name    string
+		config  LogConfig
+		wantErr bool
+	}{
+		{"defaults", LogConfig{Level: "info", Format: "text"}, false},
+		{"json debug", LogConfig{Level: "DEBUG", Format: "json"}, false},
+		{"bad level", LogConfig{Level: "loud", Format: "text"}, true},
+		{"bad format", LogConfig{Level: "info", Format: "xml"}, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := initLogging(tt.config)
+			if tt.wantErr {
+				assert.Error(t, err)
+			} else {
+				assert.NoError(t, err)
+			}
+		})
+	}
+}
