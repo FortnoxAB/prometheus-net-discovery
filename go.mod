@@ -1,6 +1,6 @@
 module github.com/fortnoxab/prometheus-net-discovery/v2
 
-go 1.26.0
+go 1.27.5
 
 require (
 	github.com/koding/multiconfig v0.0.0-20171124222453-69c27309b2d7
